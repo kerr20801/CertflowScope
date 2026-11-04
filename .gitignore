@@ -1,0 +1,16 @@
+# 憑證與私鑰、密碼、實際設定檔一律不進版控
+*.pfx
+*.p12
+*.pem
+*.key
+*.pass
+*.cer
+*.crt
+*.psd1
+!*.example.psd1
+status/
+staging/
+released/
+released-canary/
+archive/
+logs/
