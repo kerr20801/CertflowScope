@@ -109,6 +109,3 @@
 
 MIT License © 2026 Kerr (kerr20801).
 
-```
-
-```
