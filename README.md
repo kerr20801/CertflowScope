@@ -1,94 +1,114 @@
+
+---
+
+```markdown
 # CertflowScope
 
-> ⚠️ **v0.1，尚未在真實 Windows 環境完整驗證。** 請先在測試主機驗證再部署（見下方「狀態」）。
-> 腳本內的識別名稱沿用 `certflow`（排程 `certflow-pull`、事件來源 `certflow`、`C:\ProgramData\certflow`）。
+> ⚠️ **v0.1，測試版發布**。腳本依 Windows PowerShell 5.1 撰寫，請先在測試主機跑過驗證再推到正式機。
+> 腳本內部識別名稱沿用 `certflow`（排程 `certflow-pull`、路徑 `C:\ProgramData\certflow`）。
 
-**Windows / IIS 憑證自動化：簽發一次，集中核准，每台自己領。**
-不需要 Ansible、不需要 WinRM、不需要自己架伺服器，只用 win-acme + PowerShell + 一個共用資料夾。
+**Windows / IIS 憑證自動化：中央簽發一次，管理者核准，每台 IIS 自動領取並替換。**  
+不需要 Ansible、不用開 WinRM 防火牆，也不用自己架伺服器。靠的是 Windows 內建機制：**PowerShell + 一個共用資料夾（SMB）+ AD 電腦帳號**。
 
-> CertflowScope © 2026 Kerr — MIT License
+---
 
-## 解決什麼問題
+## ⚡ 3 步驟超快速上手（給急著想動工的你）
 
-公開憑證的有效期越來越短（目前常見 90 天），手動申請、手動匯入、手動換 IIS 綁定，台數一多就一定會漏。
-CertflowScope 把流程拆成三段，每段都用 Windows 管理者熟悉的東西：
+整套工具其實只要做這三件事：
+
+### 步驟 1：開一個共用資料夾（只要做一次）
+開一個 SMB 共用（例如 `\\nas\certs`），讓中央簽發機可以**寫入**，並讓所有 IIS 伺服器的**「AD 電腦帳號」**可以**唯讀**。
+
+### 步驟 2：去各台 IIS 安裝代理（只要跑一次）
+把 `windows/` 抓到 IIS 主機上，編輯 `agent.psd1` 填入共用路徑，按右鍵以系統管理員執行 PowerShell：
+```powershell
+# 安裝本機排程，每天自動去共用資料夾看有沒有新憑證
+.\Install-Agent.ps1 -ConfigPath .\agent.psd1 -RunNow
 
 ```
-  中央一台 Windows                共用資料夾 (SMB)                  每台 IIS
+
+### 步驟 3：中央發布憑證（每次換憑證時）
+
+憑證申請好丟進 `staging\` 後，管理者在中央機敲一行核准：
+
+```powershell
+# 1. 先發給金絲雀（測試台）試水溫
+.\Publish-Cert.ps1 -Id "example.com" -Channel released-canary
+
+# 2. 測試沒問題，全數正式發布！
+.\Publish-Cert.ps1 -Id "example.com" -Channel released
+
+# 3. 泡杯咖啡，看大家換好了沒
+.\Get-CertStatus.ps1
+
+```
+
+---
+
+## 💡 為什麼要寫這個？解決什麼痛點？
+
+現在公開憑證效期被砍到 90 天（未來甚至可能縮短到 47 天），管十幾台 IIS 的人光是每個月登入遠端桌面手動換憑證就飽了：
+
+1. **不用開 WinRM / SSH**：很多內網資安嚴格禁止中央主機橫向連線。我們改用 **Pull 模式**，各台 IIS 用自己的身分定時去共用資料夾「領取」，完全不用開危險的遠端連接埠。
+2. **不用在每台主機寫死帳號密碼**：排程以 Windows 原生 `SYSTEM` 跑，存取共用資料夾會自動帶該機器的 **AD 電腦帳號（`DOMAIN\HOST$`）**，完全免帳密。
+3. **不會自動搞掛正式站（金絲雀機制）**：簽發好只會放在 `staging\`，一定要管理者手動下指令核准才發布，還能分批先給 Canary 測試台。
+4. **換綁定失敗「自動回滾」**：IIS 換 Binding 最怕改到一半壞掉導致網站離線。腳本只要發現換綁出錯，會立刻全部退回舊憑證，並在共用資料夾留下錯誤紀錄。
+
+---
+
+## 🏗️ 運作架構
+
+```text
+中央簽發機 (Windows)           共用資料夾 (SMB)                   每台 IIS 主機
  ┌──────────────┐  Export-Cert  ┌───────────────────┐  Pull-Cert  ┌──────────────┐
- │  win-acme    │ ────────────▶ │ staging\<id>      │             │ 排程 (SYSTEM) │
- │ 簽發／續簽    │               │   │ Publish-Cert  │ ◀────────── │ 每天看一次    │
- └──────────────┘               │   ▼  (人核准)      │   發現新版   │ 匯入→換綁定   │
-                                │ released-canary\  │   ────────▶ │ 失敗自動回滾  │
-                                │ released\         │             │ 回報狀態      │
+ │ win-acme 或  │ ────────────▶ │ staging\<id>      │             │ 本機排程     │
+ │ 廠商給的 PFX │               │   │ Publish-Cert  │ ◀────────── │ (SYSTEM 執行)│
+ └──────────────┘               │   ▼  (管理者核准) │   發現新版   │ 每天看一次   │
+                                │ released-canary\  │   ────────▶ │ 匯入→換綁定  │
+                                │ released\         │             │ 失敗自動回滾 │
                                 │ status\<host>.json│ ◀────────── └──────────────┘
                                 └───────────────────┘   Get-CertStatus 彙整
+
 ```
 
-1. **簽發**：中央一台跑 win-acme，向 CA 申請與續簽（支援 Let's Encrypt，也支援需要 EAB 的商用 CA，例如 Sectigo）。
-2. **核准**：簽好的憑證只會進 `staging\`，**不會自動推到任何一台**。管理者執行 `Publish-Cert.ps1` 才算發布；可先發給金絲雀群組。
-3. **領取**：每台 IIS 的排程每天看一次，發現新版就匯入、把「使用舊憑證且名稱相符」的 HTTPS 綁定換成新的；任何一步失敗就**全部回滾**，並回報狀態。
+* **簽發**：中央機跑 win-acme 自動續簽（支援 Let's Encrypt 或商用 Sectigo 等 EAB CA）；**若你習慣手動跟廠商買 PFX，也可以直接丟進 `staging\**`。
+* **核准**：管理者跑 `Publish-Cert.ps1`，把憑證推到 `released\`。
+* **領取**：IIS 排程時間到自動抓取、匯入本機憑證庫、把舊的 HTTPS 繫結安全換成新憑證。
 
-## 特色
+---
 
-- **沒有任何伺服器要維護**：資料交換靠共用資料夾，權限靠 NTFS 與 AD 電腦群組。
-- **預設需要人核准**，不會因為簽發成功就動到正式站台。
-- **失敗回滾**：換綁定途中出錯，會把已換的綁定綁回舊憑證。
-- **狀態一目了然**：`Get-CertStatus.ps1` 列出每台是否最新、失敗、逾時沒回報，也可推 Webhook。
-- 相容 **Windows Server 2016 / 2019 / 2022**（Windows PowerShell 5.1）。
-- 腳本都很短，容易讀、容易審查。
+## 📋 系統需求
 
-## 需求
+* **IIS 伺服器**：Windows Server 2016 / 2019 / 2022（PowerShell 5.1）。
+* **檔案伺服器**：任意 Windows 共用資料夾（SMB）。
+* **中央簽發機**：任一台能連外網申請憑證的 Windows 主機（裝 [win-acme](https://www.win-acme.com/)），若手上已有向 CA 買好的現成 PFX 亦可手動放置。
 
-- 中央簽發機：Windows，裝 [win-acme](https://www.win-acme.com/)。
-- 每台 IIS：Windows Server 2016 以上、IIS（WebAdministration 模組）。
-- 一個 SMB 共用資料夾，所有 IIS 的**電腦帳號**可讀、中央簽發機可寫。
-- DNS 驗證用的 API（通配符憑證必須；例如 Cloudflare）。
-- 簽發用的 CA 帳號；商用 CA 需要 EAB（Key ID 與 HMAC Key）。
+---
 
-## 快速開始
+## 📁 檔案說明
 
-詳細步驟見 `docs/`。
+| 腳本路徑 | 執行位置 | 做什麼事 |
+| --- | --- | --- |
+| `windows/Install-Agent.ps1` | **每台 IIS** | 設定並建立本機定時拉取排程（只需跑一次） |
+| `windows/Pull-Cert.ps1` | **每台 IIS** | 排程真正執行的核心：比對、匯入、換綁定、回滾與狀態回報 |
+| `windows/Publish-Cert.ps1` | **中央管理員** | 手動核准發布憑證（推到 canary 或正式 released） |
+| `windows/Get-CertStatus.ps1` | **中央管理員** | 一鍵查看所有 IIS 主機目前是最新、更新中還是失敗 |
+| `windows/Export-Cert.ps1` | **中央簽發機** | win-acme 簽完自動打包進 staging（選配） |
 
-1. **共用資料夾與權限** → `docs/architecture.md`
-2. **中央簽發機設定 win-acme，簽發後呼叫 `Export-Cert.ps1`** → `docs/win-acme-setup.md`
-3. **在一台測試用 IIS 安裝代理** → `docs/iis-agent.md`
-   ```powershell
-   Copy-Item agent.example.psd1 agent.psd1   # 改 SharePath、CertId
-   .\Install-Agent.ps1 -ConfigPath .\agent.psd1 -RunNow
-   ```
-4. **核准發布**
-   ```powershell
-   .\Publish-Cert.ps1 -Id example.com -Channel released-canary   # 先給金絲雀
-   .\Publish-Cert.ps1 -Id example.com -Channel released          # 確認後全部
-   ```
-5. **看狀態**：`.\Get-CertStatus.ps1`
+---
 
-## 目錄
+## 🔒 資安貼心提醒
 
-| 路徑 | 用途 |
-|---|---|
-| `windows/Export-Cert.ps1` | 中央：win-acme 簽好後呼叫，打包 PFX 放進 `staging\` |
-| `windows/Publish-Cert.ps1` | 中央：管理者核准／撤回 |
-| `windows/Install-Agent.ps1` | 每台：安裝代理與排程 |
-| `windows/Pull-Cert.ps1` | 每台：領取、匯入、換綁定、回滾、回報 |
-| `windows/Get-CertStatus.ps1` | 中央：彙整所有台狀態 |
-| `linux/` | 規劃中（nginx 等 Linux 目標） |
-| `docs/` | 架構、設定、安全說明 |
+1. **共用資料夾權限請收緊**：PFX 檔等同私鑰，請務必在 NTFS 權限中設定「只有 IIS 電腦帳號群組」可讀，中央機可寫，不要直接開 `Everyone`。
+2. **密碼與設定檔別上傳 Git**：`*.psd1`、PFX 與密碼檔皆已加入 `.gitignore`，請勿推進版本控制。
+3. 詳細設定步驟、網域權限設定與深入架構說明，請參考 docs/ 目錄。
 
-## 安全注意事項（請務必讀）
+---
 
-- PFX 與其密碼都放在共用資料夾，**等同私鑰**。請只授權需要的電腦群組讀取，並對資料夾啟用稽核。
-- 通配符憑證會讓每台 IIS 都拿到同一把私鑰；一台被入侵，影響所有使用該憑證的站台。能用單張憑證就用單張。
-- 設定檔（`*.psd1`）、PFX、密碼檔已在 `.gitignore`，**不要把它們放進任何 repo**。
-- 詳見 `docs/security.md`。
+## 授權
 
-## 狀態
+MIT License © 2026 Kerr (kerr20801).
 
-**v0.1（尚未在真實 Windows 環境完整驗證）**。腳本依 Windows PowerShell 5.1 撰寫，請先在測試主機驗證再部署。
-歡迎回報問題與貢獻，見下方。
+```
 
-## 授權與致謝
-
-MIT License。散布本軟體或其實質部分（含修改版）時，必須保留 `LICENSE` 中的著作權與授權聲明。
-Copyright (c) 2026 Kerr (kerr20801).
+```
