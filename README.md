@@ -116,8 +116,3 @@ flowchart TD
 
 ```
 
-
-
-<FollowUp label="需要我順便幫你把 linux/ 資料夾的說明也補進檔案說明表格嗎？" query="請幫我根據 CertflowScope 的結構，在 README 的檔案說明表格中補上 linux/ 資料夾的說明段落。"/>
-
-```
