@@ -25,7 +25,8 @@
 
 把 `windows/` 資料夾抓到 IIS 主機上，編輯 `agent.psd1` 填入共用路徑，按右鍵以「系統管理員身分」執行 PowerShell：
 
-```powershell
+```
+powershell
 # 安裝本機排程，每天自動去共用資料夾看有沒有新憑證
 .\Install-Agent.ps1 -ConfigPath .\agent.psd1 -RunNow
 
